@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#12313a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="触屏版俄罗斯方块，支持离线游玩">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>俄罗斯方块</title>
+<style>
+  :root{
+    --bg:#12313a; --panel:#0d262d; --line:#27505a;
+    --ink:#e8f4ef; --dim:#86a9ad; --accent:#f2b134;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+    overscroll-behavior:none;touch-action:none;overflow:hidden}
+  #app{height:100%;display:flex;flex-direction:column;gap:10px;
+    padding:calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px)}
+  header{display:flex;align-items:center;gap:18px}
+  .stat{display:flex;flex-direction:column;line-height:1.1}
+  .stat small{font-size:12px;color:var(--dim)}
+  .stat b{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+  .spacer{flex:1}
+  button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;touch-action:none}
+  button:active{background:#1a424d}
+  #pauseBtn{padding:10px 16px;min-width:64px}
+
+  #stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:12px}
+  #wrap{position:relative;border-radius:10px;overflow:hidden;box-shadow:0 0 0 2px var(--line)}
+  canvas{display:block}
+  #side{width:84px;display:flex;flex-direction:column;gap:14px;align-self:flex-start}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 8px 10px}
+  .box small{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
+  .box b{font-size:22px;font-variant-numeric:tabular-nums}
+  #next{width:66px;height:66px}
+
+  #overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:8px;text-align:center;background:rgba(13,38,45,.82);padding:16px}
+  #overlay.hide{display:none}
+  #overlay h1{margin:0;font-size:26px;letter-spacing:.06em}
+  #overlay p{margin:0;color:var(--dim);font-size:14px;line-height:1.55}
+  #overlay .go{margin-top:8px;color:var(--accent);font-size:16px}
+
+  #pad{display:flex;gap:8px}
+  #pad button{flex:1;height:58px;display:flex;align-items:center;justify-content:center}
+  #pad svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+  #pad .rot{background:#1d4a55}
+  #pad .drop{background:#3b3320;border-color:#6b5a2a;color:var(--accent)}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="stat"><small>得分</small><b id="score">0</b></div>
+    <div class="stat"><small>最高分</small><b id="best">0</b></div>
+    <div class="spacer"></div>
+    <button id="pauseBtn" type="button">暂停</button>
+  </header>
+
+  <div id="stage">
+    <div id="wrap">
+      <canvas id="cv"></canvas>
+      <div id="overlay">
+        <h1 id="ovTitle">俄罗斯方块</h1>
+        <p id="ovText">下方按钮控制移动、旋转和落地<br>点按棋盘也可以旋转</p>
+        <p class="go" id="ovGo">轻触开始</p>
+      </div>
+    </div>
+    <div id="side">
+      <div class="box"><small>下一个</small><canvas id="next"></canvas></div>
+      <div class="box"><small>等级</small><b id="level">1</b></div>
+      <div class="box"><small>消行</small><b id="lines">0</b></div>
+    </div>
+  </div>
+
+  <div id="pad">
+    <button id="bLeft" aria-label="左移"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="bRight" aria-label="右移"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button id="bRot" class="rot" aria-label="旋转"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v5h-5"/></svg></button>
+    <button id="bDown" aria-label="加速下落"><svg viewBox="0 0 24 24"><path d="M5 9l7 7 7-7"/></svg></button>
+    <button id="bDrop" class="drop" aria-label="直接落地"><svg viewBox="0 0 24 24"><path d="M5 5l7 7 7-7M5 13l7 7 7-7"/></svg></button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const COLS = 10, ROWS = 20;
+  const COLORS = ['#6fd3e8', '#f2b134', '#b58cf0', '#7fd08a', '#ff6b5e', '#6f8cf0', '#f29a5c'];
+  const SHAPES = [
+    [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]], // I
+    [[1,1],[1,1]],                              // O
+    [[0,1,0],[1,1,1],[0,0,0]],                  // T
+    [[0,1,1],[1,1,0],[0,0,0]],                  // S
+    [[1,1,0],[0,1,1],[0,0,0]],                  // Z
+    [[1,0,0],[1,1,1],[0,0,0]],                  // J
+    [[0,0,1],[1,1,1],[0,0,0]]                   // L
+  ];
+
+  const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+  const nv = document.getElementById('next'), nctx = nv.getContext('2d');
+  const stage = document.getElementById('stage');
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ovTitle'), ovText = document.getElementById('ovText'), ovGo = document.getElementById('ovGo');
+  const scoreEl = document.getElementById('score'), bestEl = document.getElementById('best');
+  const levelEl = document.getElementById('level'), linesEl = document.getElementById('lines');
+  const pauseBtn = document.getElementById('pauseBtn');
+
+  let cell = 24, dpr = 1;
+  let board, cur, nextT, bag = [];
+  let score, lines, level, state = 'idle';
+  let gAcc = 0, lockAcc = 0, resets = 0, last = 0;
+  let best = 0;
+  try { best = +localStorage.getItem('tetris-best') || 0; } catch (e) {}
+  bestEl.textContent = best;
+
+  // ---------- layout ----------
+  function resize() {
+    const w = stage.clientWidth - 84 - 12, h = stage.clientHeight;
+    cell = Math.max(12, Math.floor(Math.min(w / COLS, h / ROWS)));
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const cw = COLS * cell, ch = ROWS * cell;
+    cv.width = cw * dpr; cv.height = ch * dpr;
+    cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    nv.width = 66 * dpr; nv.height = 66 * dpr;
+    nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
+
+  // ---------- pieces ----------
+  function rotate(m) {
+    const n = m.length, r = [];
+    for (let i = 0; i < n; i++) { r.push([]); for (let j = 0; j < n; j++) r[i][j] = m[n - 1 - j][i]; }
+    return r;
+  }
+  function takeType() {
+    if (!bag.length) {
+      bag = [0,1,2,3,4,5,6];
+      for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+    }
+    return bag.pop();
+  }
+  function collide(m, x, y) {
+    for (let r = 0; r < m.length; r++)
+      for (let c = 0; c < m[r].length; c++) {
+        if (!m[r][c]) continue;
+        const nx = x + c, ny = y + r;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+        if (ny >= 0 && board[ny][nx]) return true;
+      }
+    return false;
+  }
+  function spawn() {
+    const t = nextT;
+    const m = SHAPES[t].map(r => r.slice());
+    cur = { t, m, x: Math.floor((COLS - m.length) / 2), y: 0 };
+    nextT = takeType();
+    gAcc = 0; lockAcc = 0; resets = 0;
+    if (collide(cur.m, cur.x, cur.y)) gameOver();
+    drawNext();
+  }
+
+  // ---------- game flow ----------
+  function newGame() {
+    board = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+    score = 0; lines = 0; level = 1; bag = [];
+    nextT = takeType();
+    updateHud();
+    spawn();
+  }
+  function updateHud() {
+    scoreEl.textContent = score; levelEl.textContent = level; linesEl.textContent = lines;
+  }
+  function showOverlay(t, txt, go) { ovTitle.textContent = t; ovText.innerHTML = txt; ovGo.textContent = go; overlay.classList.remove('hide'); }
+  function hideOverlay() { overlay.classList.add('hide'); }
+
+  function start() {
+    if (state === 'over' || state === 'idle') newGame();
+    state = 'run'; hideOverlay(); pauseBtn.textContent = '暂停'; last = performance.now();
+  }
+  function pause() { if (state !== 'run') return; state = 'pause'; pauseBtn.textContent = '继续'; showOverlay('已暂停', '', '轻触继续'); }
+  function resume() { if (state !== 'pause') return; state = 'run'; pauseBtn.textContent = '暂停'; hideOverlay(); last = performance.now(); }
+
+  function gameOver() {
+    state = 'over';
+    if (navigator.vibrate) navigator.vibrate([40, 40, 80]);
+    let note = '';
+    if (score > best) {
+      best = score; bestEl.textContent = best; note = '<br>新纪录！';
+      try { localStorage.setItem('tetris-best', best); } catch (e) {}
+    }
+    showOverlay('游戏结束', `得分 ${score}${note}`, '轻触再来一局');
+  }
+
+  function interval() { return Math.max(90, 800 - (level - 1) * 70); }
+
+  function touchedMove() { if (resets < 12) { lockAcc = 0; resets++; } }
+
+  function move(dx) {
+    if (state !== 'run') return;
+    if (!collide(cur.m, cur.x + dx, cur.y)) { cur.x += dx; touchedMove(); draw(); }
+  }
+  function rot() {
+    if (state !== 'run' || cur.t === 1) return;
+    const m = rotate(cur.m);
+    for (const k of [0, -1, 1, -2, 2]) {
+      if (!collide(m, cur.x + k, cur.y)) { cur.m = m; cur.x += k; touchedMove(); draw(); return; }
+      if (!collide(m, cur.x + k, cur.y - 1)) { cur.m = m; cur.x += k; cur.y -= 1; touchedMove(); draw(); return; }
+    }
+  }
+  function soft() {
+    if (state !== 'run') return;
+    if (!collide(cur.m, cur.x, cur.y + 1)) { cur.y++; score += 1; gAcc = 0; scoreEl.textContent = score; draw(); }
+  }
+  function hard() {
+    if (state !== 'run') return;
+    let n = 0;
+    while (!collide(cur.m, cur.x, cur.y + 1)) { cur.y++; n++; }
+    score += n * 2;
+    lock();
+  }
+
+  function lock() {
+    for (let r = 0; r < cur.m.length; r++)
+      for (let c = 0; c < cur.m[r].length; c++)
+        if (cur.m[r][c]) {
+          const y = cur.y + r;
+          if (y >= 0) board[y][cur.x + c] = cur.t + 1;
+        }
+    let cleared = 0;
+    for (let r = ROWS - 1; r >= 0; r--) {
+      if (board[r].every(v => v)) { board.splice(r, 1); board.unshift(Array(COLS).fill(0)); cleared++; r++; }
+    }
+    if (cleared) {
+      lines += cleared;
+      score += [0, 100, 300, 500, 800][cleared] * level;
+      level = 1 + Math.floor(lines / 10);
+      if (navigator.vibrate) navigator.vibrate(cleared >= 4 ? [30, 30, 60] : 20);
+    }
+    updateHud();
+    if (state === 'run') spawn();
+    draw();
+  }
+
+  function loop(t) {
+    if (state === 'run') {
+      const dt = Math.min(t - last, 100);
+      if (collide(cur.m, cur.x, cur.y + 1)) {
+        lockAcc += dt;
+        if (lockAcc >= 350) lock();
+      } else {
+        lockAcc = 0;
+        gAcc += dt;
+        if (gAcc >= interval()) { gAcc = 0; cur.y++; }
+      }
+      draw();
+    }
+    last = t;
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- drawing ----------
+  function block(c, x, y, s, color) {
+    c.fillStyle = color;
+    c.beginPath(); c.roundRect ? c.roundRect(x + 1, y + 1, s - 2, s - 2, s * 0.18) : c.rect(x + 1, y + 1, s - 2, s - 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.22)';
+    c.fillRect(x + s * 0.2, y + s * 0.14, s * 0.6, Math.max(2, s * 0.1));
+  }
+
+  function draw() {
+    if (!board) { board = Array.from({ length: ROWS }, () => Array(COLS).fill(0)); }
+    // grid
+    ctx.fillStyle = '#0f2a31'; ctx.fillRect(0, 0, COLS * cell, ROWS * cell);
+    ctx.fillStyle = '#16393f';
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) ctx.fillRect(c * cell + .5, r * cell + .5, cell - 1, cell - 1);
+    // locked
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (board[r][c]) block(ctx, c * cell, r * cell, cell, COLORS[board[r][c] - 1]);
+    if (!cur || state === 'idle') return;
+    // ghost
+    let gy = cur.y;
+    while (!collide(cur.m, cur.x, gy + 1)) gy++;
+    ctx.strokeStyle = COLORS[cur.t]; ctx.globalAlpha = .55; ctx.lineWidth = 2;
+    for (let r = 0; r < cur.m.length; r++) for (let c = 0; c < cur.m[r].length; c++)
+      if (cur.m[r][c] && gy + r >= 0) ctx.strokeRect((cur.x + c) * cell + 3, (gy + r) * cell + 3, cell - 6, cell - 6);
+    ctx.globalAlpha = 1;
+    // current
+    for (let r = 0; r < cur.m.length; r++) for (let c = 0; c < cur.m[r].length; c++)
+      if (cur.m[r][c] && cur.y + r >= 0) block(ctx, (cur.x + c) * cell, (cur.y + r) * cell, cell, COLORS[cur.t]);
+  }
+
+  function drawNext() {
+    nctx.clearRect(0, 0, 66, 66);
+    if (nextT == null) return;
+    const m = SHAPES[nextT], s = 16;
+    let r0 = 9, r1 = -1, c0 = 9, c1 = -1;
+    for (let r = 0; r < m.length; r++) for (let c = 0; c < m[r].length; c++) if (m[r][c]) { r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c); }
+    const w = (c1 - c0 + 1) * s, h = (r1 - r0 + 1) * s;
+    const ox = (66 - w) / 2, oy = (66 - h) / 2;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (m[r][c]) block(nctx, ox + (c - c0) * s, oy + (r - r0) * s, s, COLORS[nextT]);
+  }
+
+  // ---------- input ----------
+  function bindHold(id, fn, repeat) {
+    const el = document.getElementById(id);
+    let t1, t2;
+    const stop = () => { clearTimeout(t1); clearInterval(t2); };
+    el.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      if (state === 'idle' || state === 'over') { start(); return; }
+      if (state === 'pause') { resume(); return; }
+      fn();
+      if (repeat) t1 = setTimeout(() => { t2 = setInterval(() => { state === 'run' ? fn() : stop(); }, 55); }, 170);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => el.addEventListener(ev, stop));
+  }
+  bindHold('bLeft', () => move(-1), true);
+  bindHold('bRight', () => move(1), true);
+  bindHold('bDown', soft, true);
+  bindHold('bRot', rot, false);
+  bindHold('bDrop', hard, false);
+
+  cv.addEventListener('pointerdown', e => { e.preventDefault(); if (state === 'run') rot(); });
+  overlay.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (state === 'idle' || state === 'over') start(); else if (state === 'pause') resume();
+  });
+  pauseBtn.addEventListener('click', () => {
+    if (state === 'run') pause(); else if (state === 'pause') resume(); else start();
+  });
+
+  window.addEventListener('keydown', e => {
+    const k = e.key;
+    if (k === 'p' || k === 'P') { state === 'run' ? pause() : resume(); return; }
+    if (state === 'idle' || state === 'over') { if (k === ' ' || k === 'Enter') start(); return; }
+    if (k === 'ArrowLeft') move(-1);
+    else if (k === 'ArrowRight') move(1);
+    else if (k === 'ArrowDown') soft();
+    else if (k === 'ArrowUp') rot();
+    else if (k === ' ') hard();
+    else return;
+    e.preventDefault();
+  });
+
+  document.addEventListener('contextmenu', e => e.preventDefault());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 200));
+
+  nextT = takeType();
+  drawNext();
+  resize();
+  requestAnimationFrame(loop);
+})();
+</script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+  }
+</script>
+</body>
+</html>
